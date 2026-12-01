@@ -48,7 +48,15 @@ def station_metadata():
             rows.append((str(feature["properties"]["sid"]), lat, lon))
     result = pd.DataFrame(rows, columns=["station", "latitude", "longitude"]).drop_duplicates()
     # Ambiguous IDs must be resolved rather than silently choosing one.
-    return result.loc[~result.station.duplicated(keep=False)].set_index("station")
+    metadata = result.loc[~result.station.duplicated(keep=False)].set_index("station")
+    # Preserve historical IDs in the forecast/observation archives.
+    # PBI is matched to the current IEM ID DJT; this does not establish
+    # equivalence with the coordinates in the original raw observations.
+    aliases = {"PBI": "DJT"}
+    for historical_id, current_id in aliases.items():
+        if historical_id not in metadata.index and current_id in metadata.index:
+            metadata.loc[historical_id] = metadata.loc[current_id].copy()
+    return metadata
 
 def threshold_audit(archive_root, stations, output):
     meta = station_metadata().reindex(stations)
