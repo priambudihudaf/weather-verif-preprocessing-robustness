@@ -1,8 +1,8 @@
 # Data placement
 
-Choose a persistent data root, e.g. Google Drive `MyDrive/weather-verif-preprocessing-robustness/data/`, or the local cloned repository's `data/` folder.
+The validation notebook automatically downloads all eight original files into `data/archives/` on the runtime disk by default. No manual placement or Google Drive is required. This folder is a temporary cache on Colab; optionally configure a persistent data root to avoid re-downloading after runtime resets.
 
-Place ALL eight original files, unchanged and without unzipping, in `archives/`:
+Files managed by the script:
 
 | Filename | Profile |
 |---|---|
@@ -15,7 +15,7 @@ Place ALL eight original files, unchanged and without unzipping, in `archives/`:
 | hrrr_21_27.zip | full |
 | clim_0.999.nc | full |
 
-Source: https://zenodo.org/records/19672887 (CC BY 4.0). The first four are sufficient for a preliminary point-only experiment; the full profile is needed for original neighbourhood comparisons. The notebook can fetch missing files and verify their published checksums. Keep the archives unchanged. The code extracts NetCDF files to separate directories within `extracted/` and leaves threshold files in `archives/`.
+Source: https://zenodo.org/records/19672887 (CC BY 4.0). The first four are sufficient for a preliminary point-only experiment; the full profile is needed for original neighbourhood comparisons. The notebook fetches missing files and verifies their published checksums against the fixed record (not a latest-version alias). Save the generated JSON manifest with the source record and checksums as research provenance. The archive may occasionally be unavailable; a failed download must not silently substitute a different dataset. Keep the archives unchanged. The code extracts NetCDF files to separate directories within `extracted/` and leaves threshold files in `archives/`.
 
 `raw_asos/` is reserved for later acquisition of one-minute station observations. Do not manually upload them yet. Six-hour observations are already processed; they cannot recover deleted minute-level observations.
 

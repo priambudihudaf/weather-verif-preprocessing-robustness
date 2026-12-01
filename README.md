@@ -10,8 +10,8 @@ Research in progress. We reproduce the published precipitation verification expe
 
 ## Start here
 1. Open [01_data_validation.ipynb in Colab](https://colab.research.google.com/github/priambudihudaf/weather-verif-preprocessing-robustness/blob/main/notebooks/01_data_validation.ipynb).
-2. Set DATA_ROOT to a persistent folder on Google Drive or a local folder named data. See [data guide](data/README.md).
-3. Choose point-only (4 files) or full (8 files), then execute all cells. Missing archives can be downloaded automatically; existing files are verified against Zenodo's checksums before extraction.
+2. Run all cells. By default, the notebook downloads all eight files directly from the fixed Zenodo record to runtime storage. No manual upload, local download, or Google Drive mount is needed. See [data guide](data/README.md).
+3. For a smaller smoke test, set `PROFILE = "point"`. Existing archives are verified against published checksums and reused; a new Colab runtime may require another download. Save the small CSV and JSON provenance reports before disconnecting.
 4. Review the validation output. Validation does not establish numerical reproduction; the next stage will reproduce the original verification with matched samples, neighbourhoods, station weights and statistical tests.
 
 ## Project layout

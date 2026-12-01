@@ -5,6 +5,7 @@ import hashlib
 import json
 import shutil
 import zipfile
+import time
 import xarray as xr
 
 RECORD = "https://zenodo.org/api/records/19672887"
@@ -44,11 +45,21 @@ def prepare(data_root, profile="point", download_missing=True):
                 raise FileNotFoundError(path)
             print("Downloading", name, flush=True)
             temporary = path.with_suffix(path.suffix + ".part")
-            with urlopen(Request(meta["links"]["self"], headers={"User-Agent": "weather-verif-reproduction/1.0"}), timeout=120) as response, temporary.open("wb") as f:
-                shutil.copyfileobj(response, f, length=1024 * 1024)
-            if temporary.stat().st_size != meta["size"] or digest(temporary, algo) != expected:
-                raise ValueError(f"Downloaded file failed checksum/size: {name}")
-            temporary.replace(path)
+            # Retry transient network errors; never accept partial or altered files.
+            for attempt in range(3):
+                try:
+                    with urlopen(Request(meta["links"]["self"], headers={"User-Agent": "weather-verif-reproduction/1.0"}), timeout=120) as response, temporary.open("wb") as f:
+                        shutil.copyfileobj(response, f, length=1024 * 1024)
+                    if temporary.stat().st_size != meta["size"] or digest(temporary, algo) != expected:
+                        raise ValueError(f"Downloaded file failed checksum/size: {name}")
+                    temporary.replace(path)
+                    break
+                except (OSError, ValueError) as exc:
+                    temporary.unlink(missing_ok=True)
+                    if attempt == 2:
+                        raise
+                    print(f"Download attempt {attempt + 1} failed for {name}: {exc}", flush=True)
+                    time.sleep(2 ** attempt)
         if path.stat().st_size != meta["size"] or digest(path, algo) != expected:
             raise ValueError(f"Existing file failed published checksum/size: {path}")
         if name.endswith(".zip"):
