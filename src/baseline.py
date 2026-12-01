@@ -283,31 +283,84 @@ def run_baseline(data_root, archive_root, output, alignment_output=None, max_tim
         ["weighted_sum", "weight_sum", "valid_pairs"]].sum()
     agg["mean_score"] = agg.weighted_sum / agg.weight_sum.replace(0, np.nan)
     agg.to_csv(output / "baseline_scores.csv", index=False)
-    comparisons = []
-    if max_times is None:
-        for metric in METRICS:
-            sub = table.loc[table.metric == metric]
-            for g, h in PAIRS:
-                pivot = sub.pivot(index=["valid_time", "lead_hours"], columns="model", values="station_mean")
-                diff = (pivot[g] - pivot[h]).unstack("lead_hours").reindex(index=times, columns=HOURS)
-                arr = xr.DataArray(diff.to_numpy().T, dims=("lead_time", "time"),
-                    coords={"lead_time": HOURS, "time": diff.index, "h": ("lead_time", np.arange(1, 9))})
-                dm = statistical_tests.diebold_mariano(arr, "lead_time", "h", confidence_level=0.99)
-                for j, lead in enumerate(HOURS):
-                    row = {"metric": metric, "comparison": f"{g}_minus_{h}", "lead_hours": int(lead),
-                           "paired_times": int(diff[lead].count())}
-                    for col in ("mean", "ci_lower", "ci_upper"):
-                        row[col] = float(dm[col].isel(lead_time=j).values)
-                    comparisons.append(row)
-        pd.DataFrame(comparisons).to_csv(output / "baseline_diebold_mariano.csv", index=False)
     summary = {**checks, **metadata_report, "actual_data_score_parity_test_passed": actual_parity,
                "processed_valid_times": len(times), "active_time_leads": active_leads,
                "model_station_union_with_observations": len(stations), "full_run": max_times is None,
                "mask": "original all-model time/lead availability; model-specific station support",
                "exact_publication_reproduction_verified": False,
                "scope": "CRPS and two twCRPS thresholds; not Brier or potential CRPS"}
+    (output / "baseline_scoring_checkpoint.json").write_text(json.dumps(summary, indent=2))
+    comparisons = calculate_comparisons(table, times) if max_times is None else pd.DataFrame()
+    if max_times is None:
+        comparisons.to_csv(output / "baseline_diebold_mariano.csv", index=False)
     (output / "baseline_summary.json").write_text(json.dumps(summary, indent=2))
-    return agg, pd.DataFrame(comparisons), summary
+    return agg, comparisons, summary
+
+
+def calculate_comparisons(table, times):
+    """Calculate published DM comparisons from saved per-time score aggregates."""
+    comparisons = []
+    for metric in METRICS:
+        sub = table.loc[table.metric == metric]
+        for g, h in PAIRS:
+            pivot = sub.pivot(index=["valid_time", "lead_hours"], columns="model", values="station_mean")
+            diff = (pivot[g] - pivot[h]).unstack("lead_hours").reindex(index=times, columns=HOURS)
+            arr = xr.DataArray(diff.to_numpy().T, dims=("lead_time", "time"),
+                coords={"lead_time": HOURS, "time": ("time", diff.index.to_numpy()), "h": ("lead_time", np.arange(1, 9))})
+            dm = statistical_tests.diebold_mariano(arr, "lead_time", "h", confidence_level=0.99)
+            for j, lead in enumerate(HOURS):
+                row = {"metric": metric, "comparison": f"{g}_minus_{h}", "lead_hours": int(lead),
+                       "paired_times": int(diff[lead].count())}
+                for col in ("mean", "ci_lower", "ci_upper"):
+                    row[col] = float(dm[col].isel(lead_time=j).values)
+                comparisons.append(row)
+    return pd.DataFrame(comparisons)
+
+
+def resume_baseline(output, alignment_output):
+    """Recover full-run statistical summaries without recalculating forecasts."""
+    output, alignment_output = Path(output), Path(alignment_output)
+    table = pd.read_csv(output / "baseline_time_lead.csv", parse_dates=["valid_time"])
+    times = pd.DatetimeIndex(pd.read_csv(alignment_output / "common_valid_times.csv",
+                                       parse_dates=["valid_time"])["valid_time"])
+    if times.has_duplicates or not times.is_monotonic_increasing:
+        raise ValueError("Alignment time index must be sorted and unique")
+    if not table.valid_time.isin(times).all():
+        raise ValueError("Saved score timestamps outside alignment time index")
+    keys = ["valid_time", "lead_hours", "metric", "model"]
+    if table.duplicated(keys).any():
+        raise ValueError("Duplicate saved score rows")
+    if set(table.metric) != set(METRICS) or set(table.model) != set(MODELS):
+        raise ValueError("Incomplete saved model or metric coverage")
+    if set(table.lead_hours) != set(HOURS):
+        raise ValueError("Incomplete lead time coverage")
+    if not (table.groupby(keys[:2]).size() == len(METRICS) * len(MODELS)).all():
+        raise ValueError("Incomplete time-lead groups")
+    scores = table.groupby(["metric", "model", "lead_hours"], as_index=False)[
+        ["weighted_sum", "weight_sum", "valid_pairs"]].sum()
+    scores["mean_score"] = scores.weighted_sum / scores.weight_sum.replace(0, np.nan)
+    comparisons = calculate_comparisons(table, times)
+    comparisons.to_csv(output / "baseline_diebold_mariano.csv", index=False)
+    scores.to_csv(output / "baseline_scores.csv", index=False)
+    summary_path = output / "baseline_summary.json"
+    checkpoint = output / "baseline_scoring_checkpoint.json"
+    summary = json.loads(checkpoint.read_text()) if checkpoint.exists() else {
+        **self_test(),
+        "historical_metadata_verified": False,
+        "actual_data_score_parity_test_passed": None,
+        "processed_valid_times": len(times),
+        "active_time_leads": int(table.groupby(keys[:2]).ngroups),
+        "full_run": None,
+        "scope": "CRPS and two twCRPS thresholds; not Brier or potential CRPS",
+        "mask": "original all-model time/lead availability; model-specific station support",
+        "exact_publication_reproduction_verified": False,
+        "recovery_note": "Recovered from saved score rows; original in-memory parity and completion flags were not persisted."
+    }
+    summary["resumed_from_saved_scores"] = True
+    summary["saved_score_rows"] = len(table)
+    summary_path.write_text(json.dumps(summary, indent=2))
+    plot_baseline(scores, comparisons, output)
+    return scores, comparisons, summary
 
 
 def plot_baseline(scores, comparisons, output):
