@@ -22,7 +22,7 @@ import xarray as xr
 
 ENDPOINT = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos1min.py"
 OBS_MD5 = "9a96c5728ecc1846208aef5dd7edc5f6"
-VERSION = "original-qc-v1"
+VERSION = "archive-matched-right-right-v2"
 COLS = ["station", "valid(UTC)", "precip", "lat", "lon"]
 ALIASES = {"PBI": "DJT"}
 ATOL_MM = 1e-6
@@ -110,7 +110,7 @@ def get_raw(station, raw_root, attempts=3):
         raise ValueError(f"Incomplete cache pair for {station}; inspect before deleting or replacing it")
 
     # The legacy identifier is tried first. A documented alias is tried only
-    # when the original request returns no rows or HTTP 400/404. Network failures
+    # when the original request returns no rows or HTTP 400/404/422. Network failures
     # are not grounds to switch identifiers.
     candidates = [station] + ([ALIASES[station]] if station in ALIASES else [])
     failures = []
@@ -152,7 +152,7 @@ def get_raw(station, raw_root, attempts=3):
                     atomic_json(manifest_path, manifest)
                     return path, manifest
             except HTTPError as exc:
-                if exc.code in (400, 404):
+                if exc.code in (400, 404, 422):
                     no_data = True
                     failures.append(f"{candidate}: HTTP {exc.code}")
                     break
@@ -167,17 +167,22 @@ def get_raw(station, raw_root, attempts=3):
 
 
 def aggregate_original(df, times):
-    """Match original pandas resample defaults (left label, left closed)."""
+    """Match the archived obs.nc convention confirmed on four pilot stations.
+
+    The public download notebook omits label/closed (pandas left defaults).
+    The archived data instead match right-labelled, right-closed bins in the
+    diagnostic pilot. Full archive equivalence remains subject to audit.
+    """
     p = pd.Series(df.precip.to_numpy(float) * 25.4,
                   index=pd.DatetimeIndex(df["valid(UTC)"]), name="precip")
     # Deliberately retain any negative values, duplicates and source ordering:
     # the original code did not apply additional corrections.
     qc = p.mask(p >= 38.0)
-    resampler = qc.resample("6h")
+    resampler = qc.resample("6h", label="right", closed="right")
     values = resampler.sum(min_count=300).mask(lambda x: x >= 840.0)
     counts = resampler.count().reindex(times, fill_value=0)
-    raw_counts = p.resample("6h").count().reindex(times, fill_value=0)
-    row_counts = p.resample("6h").size().reindex(times, fill_value=0)
+    raw_counts = p.resample("6h", label="right", closed="right").count().reindex(times, fill_value=0)
+    row_counts = p.resample("6h", label="right", closed="right").size().reindex(times, fill_value=0)
     sums = resampler.sum(min_count=1).reindex(times)
     return {"precip": values.reindex(times).to_numpy(float),
             "valid_rows_after_qc": counts.to_numpy(np.int32),
@@ -187,13 +192,13 @@ def aggregate_original(df, times):
 
 
 def self_test():
-    t = pd.date_range("2022-01-01", periods=720, freq="min")
+    t = pd.date_range("2022-01-01 00:01", periods=720, freq="min")
     x = np.zeros(720)
     x[:60] = np.nan
     x[60] = 0.1
     x[360:421] = np.nan
     df = pd.DataFrame({"valid(UTC)": t, "precip": x})
-    times = pd.date_range("2022-01-01", periods=2, freq="6h")
+    times = pd.date_range("2022-01-01 06:00", periods=2, freq="6h")
     out = aggregate_original(df, times)
     assert out["valid_rows_after_qc"].tolist() == [300, 299]
     np.testing.assert_allclose(out["precip"], [2.54, np.nan], equal_nan=True)
@@ -202,6 +207,10 @@ def self_test():
     assert np.isnan(out["precip"]).all()
     df["precip"] = 0.1  # 914.4 mm per 6h, rejected at 840 mm
     assert np.isnan(aggregate_original(df, times)["precip"]).all()
+    # A value exactly on the boundary belongs to the interval ending there.
+    df["precip"] = 0.0
+    df.loc[359, "precip"] = 0.1
+    np.testing.assert_allclose(aggregate_original(df, times)["precip"], [2.54, 0.0])
     return {"original_aggregation_boundary_tests": "passed"}
 
 
@@ -257,8 +266,8 @@ def run_reconstruction(obs, raw_root, output, mode="pilot", delay_seconds=1):
         raise ValueError("mode must be pilot or full")
     output, raw_root = Path(output), Path(raw_root)
     output.mkdir(parents=True, exist_ok=True)
-    checkpoints = output / "station_checkpoints"
-    checkpoints.mkdir(exist_ok=True)
+    checkpoints = output / "station_checkpoints" / VERSION
+    checkpoints.mkdir(parents=True, exist_ok=True)
     times = pd.DatetimeIndex(obs["valid(UTC)"].values)
     stations = pilot_stations(obs) if mode == "pilot" else obs.station.values.tolist()
     rows, examples, values = [], [], []
@@ -312,6 +321,9 @@ def run_reconstruction(obs, raw_root, output, mode="pilot", delay_seconds=1):
         ds = xr.Dataset({k: (("station", "valid(UTC)"), np.stack([a[k] for _, a in values]))
                          for k in keys}, coords=coords)
         ds["precip"].attrs["units"] = "mm"
+        ds.attrs["aggregation_label"] = "right"
+        ds.attrs["aggregation_closed"] = "right"
+        ds.attrs["reconstruction_version"] = VERSION
         ds.attrs["note"] = "Only successfully retrieved stations; failed stations listed in audit."
         ds.to_netcdf(output / "reconstructed_obs.nc")
         ok[["station", "source_station", "latitude", "longitude", "alias_used",
@@ -324,6 +336,8 @@ def run_reconstruction(obs, raw_root, output, mode="pilot", delay_seconds=1):
     complete = len(ok) == len(stations) and mode == "full"
     summary = {**self_test(), "mode": mode, "reference_stations": int(obs.sizes["station"]),
                "reference_times": len(times), "requested_stations": len(stations),
+               "aggregation_label": "right", "aggregation_closed": "right",
+               "reconstruction_version": VERSION,
                "successful_stations": len(ok), "failed_stations": len(stations)-len(ok),
                **totals, "compared_cells": int(len(ok)*len(times)),
                "match_fraction": 1 - totals["all_cell_mismatch"]/(len(ok)*len(times)) if len(ok) else None,
