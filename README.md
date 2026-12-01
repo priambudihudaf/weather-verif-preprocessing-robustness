@@ -27,3 +27,6 @@ Large data must not be committed to GitHub. Retain original filenames and keep s
 
 ## Stage 02 — Alignment
 Open [02_data_alignment.ipynb in Colab](https://colab.research.google.com/github/priambudihudaf/weather-verif-preprocessing-robustness/blob/main/notebooks/02_data_alignment.ipynb). Defaults to the optional Drive archive cache, with extraction on runtime disk. Set `USE_DRIVE_CACHE=False` to run independently. This stage audits data alignment, not verification scores; historical station metadata still needs validation.
+
+## Stage 03 — Baseline reproduction
+Open [03_baseline_reproduction.ipynb in Colab](https://colab.research.google.com/github/priambudihudaf/weather-verif-preprocessing-robustness/blob/main/notebooks/03_baseline_reproduction.ipynb). The notebook reuses the archive cache, computes CRPS and both twCRPS thresholds using the original forecast configurations, density weighting and 99% Diebold–Mariano intervals. A fast ECDF implementation must pass parity checks against the original scores API. Outputs remain provisional until historical metadata and published numerical results are checked. Brier and potential CRPS are not reproduced by this stage.
