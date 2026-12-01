@@ -24,11 +24,11 @@ def digest(path, algorithm):
             h.update(chunk)
     return h.hexdigest()
 
-def prepare(data_root, profile="point", download_missing=True):
+def prepare(data_root, profile="point", download_missing=True, archive_root=None):
     if profile not in ("point", "full"):
         raise ValueError("profile must be point or full")
     root = Path(data_root)
-    archive = root / "archives"
+    archive = Path(archive_root) if archive_root is not None else root / "archives"
     extracted = root / "extracted"
     archive.mkdir(parents=True, exist_ok=True)
     extracted.mkdir(parents=True, exist_ok=True)
@@ -72,13 +72,18 @@ def prepare(data_root, profile="point", download_missing=True):
                 basenames = [Path(m.filename).name for m in members]
                 if len(set(basenames)) != len(basenames):
                     raise ValueError(f"Duplicate NetCDF basenames in {name}")
-                for m, basename in zip(members, basenames):
+                marker = target / ".verified_archive"
+                cached = (marker.exists() and marker.read_text() == meta["checksum"]
+                          and all((target / b).is_file() and (target / b).stat().st_size == m.file_size
+                                  for m, b in zip(members, basenames)))
+                for m, basename in ([] if cached else zip(members, basenames)):
                     dest = target / basename
                     # Always extract from the verified archive; reading to EOF verifies CRC.
                     temporary = dest.with_suffix(".nc.part")
                     with z.open(m) as src, temporary.open("wb") as dst:
                         shutil.copyfileobj(src, dst)
                     temporary.replace(dest)
+                marker.write_text(meta["checksum"])
             paths = [target / n for n in sorted(basenames)]
         else:
             paths = [path]

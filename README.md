@@ -24,3 +24,6 @@ Research in progress. We reproduce the published precipitation verification expe
 - manuscript/ — manuscript drafts
 
 Large data must not be committed to GitHub. Retain original filenames and keep source data immutable. The original code and data retain their respective licenses.
+
+## Stage 02 — Alignment
+Open [02_data_alignment.ipynb in Colab](https://colab.research.google.com/github/priambudihudaf/weather-verif-preprocessing-robustness/blob/main/notebooks/02_data_alignment.ipynb). Defaults to the optional Drive archive cache, with extraction on runtime disk. Set `USE_DRIVE_CACHE=False` to run independently. This stage audits data alignment, not verification scores; historical station metadata still needs validation.
