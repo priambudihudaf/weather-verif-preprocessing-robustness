@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+.env
+data/archives/*
+!data/archives/.gitkeep
+data/extracted/*
+!data/extracted/.gitkeep
+data/raw_asos/*
+!data/raw_asos/.gitkeep
+*.nc
+*.zip
+*.npz
+*.grib
+*.zarr/
+results/**/scratch/
