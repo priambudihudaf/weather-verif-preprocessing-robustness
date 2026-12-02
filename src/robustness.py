@@ -15,7 +15,7 @@ from . import baseline as b
 from .raw_observations import hash_file, atomic_json, ATOL_MM
 from .preprocessing_scenarios import SCENARIOS
 
-VERSION = "robustness-v1"
+VERSION = "robustness-v2-native-density"
 LABELS = ("B0", *SCENARIOS)
 KEYS = ["scenario", "valid_time", "lead_hours", "metric", "model"]
 COLS = KEYS + ["weighted_sum", "weight_sum", "valid_pairs"]
@@ -40,11 +40,8 @@ def scores_by_policy(x, obs, qs):
 def batch_weights(kernel, valid):
     """Equivalent inverse-density weights for multiple support masks."""
     unique, inv = np.unique(valid, axis=0, return_inverse=True)
-    density = unique.astype(float) @ kernel.T
-    raw = np.divide(1., density, out=np.zeros_like(density), where=unique & (density>0))
-    totals = raw.sum(axis=1,keepdims=True)
-    w = np.divide(raw*unique.sum(axis=1,keepdims=True), totals,
-                  out=np.zeros_like(raw), where=totals>0)
+    # Preserve the stage-03 dtype and reduction order.
+    w = np.stack([b.density_weights(kernel, mask) for mask in unique])
     return w[inv]
 
 
@@ -73,7 +70,13 @@ def self_test():
     valid[0]=False
     expected=np.stack([b.density_weights(kernel,v) for v in valid])
     np.testing.assert_allclose(batch_weights(kernel,valid),expected,atol=1e-12)
-    tests.update({"policy_score_reuse_test":True,"batch_density_parity_test":True})
+    lat32=np.linspace(30.,31.,8,dtype=np.float32)
+    lon32=np.linspace(-90.,-89.,8,dtype=np.float32)
+    kernel32=b.density_kernel(lat32,lon32)
+    np.testing.assert_array_equal(batch_weights(kernel32,valid),
+                                  np.stack([b.density_weights(kernel32,v) for v in valid]))
+    tests.update({"policy_score_reuse_test":True,"batch_density_parity_test":True,
+                  "native_float32_density_parity_test":True})
     return tests
 
 
@@ -151,11 +154,14 @@ def frozen_thresholds(meta,archive_root,stations):
         if not np.isfinite(np.stack([q,lat,lon])).all():
             raise ValueError("Missing stage 03 scoring metadata")
         with xr.open_dataarray(Path(archive_root)/f"clim_{label}.nc") as g:
-            v=g.sel(latitude=xr.DataArray(lat,dims="station"),
-                    longitude=xr.DataArray(lon,dims="station")).values
-        np.testing.assert_allclose(q,v,atol=1e-10,rtol=1e-12)
-        qs.append(q)
-        ks.append(b.density_kernel(lat,lon))
+            point=g.sel(latitude=xr.DataArray(lat,dims="station"),
+                        longitude=xr.DataArray(lon,dims="station")).load()
+        np.testing.assert_allclose(q,point.values,atol=1e-10,rtol=1e-12)
+        np.testing.assert_allclose(lat,point.latitude.values,atol=1e-10,rtol=0)
+        np.testing.assert_allclose(lon,point.longitude.values,atol=1e-10,rtol=0)
+        qs.append(point.values.astype(float))
+        # Native grid coordinate dtype is required for stage-03 parity.
+        ks.append(b.density_kernel(point.latitude.values,point.longitude.values))
     return qs,ks
 
 
@@ -220,7 +226,7 @@ def baseline_gate(table,original,times,full):
         new,old=z[col+"_new"].to_numpy(),z[col+"_old"].to_numpy()
         errors[col]=float(np.max(np.abs(new-old)))
         np.testing.assert_allclose(new,old,atol=1e-6 if col!="valid_pairs" else 0,
-                                   rtol=1e-8 if col!="valid_pairs" else 0)
+                                   rtol=1e-8 if col!="valid_pairs" else 0, err_msg=f"B0 component: {col}")
     if full and len(z)!=len(original):
         raise ValueError("Full stage 03 score coverage differs")
     return {"B0_stage03_parity_passed":True,"B0_rows_compared":len(z),
@@ -375,6 +381,8 @@ def run_robustness(data_root,archive_root,scenario_root,baseline_root,output,max
             "historical_metadata_verified":False,"exact_publication_reproduction_verified":False,
             "climatology_units_verified":not manifest["climatology"]["units_require_independent_verification"],
             "score_thresholds":"frozen stage 03 archived numerical values",
+            "density_kernel_dtypes":[str(k.dtype) for k in kernels],
+            "density_implementation":"native coordinate dtype and original stage 03 reduction; deduplicated masks",
             "mask":"original all-model time/lead availability; model-specific station support; scenario-specific density weights",
             "policy_effects":"paired time differences; fixed 7/14-day calendar block bootstrap, marginal 99% intervals; exploratory",
             "common_support_note":"All reconstructed policies preserve exact values on shared observation cells. With identical sample and weights their scores coincide by construction; observed changes reflect sample selection and weight redistribution.",
